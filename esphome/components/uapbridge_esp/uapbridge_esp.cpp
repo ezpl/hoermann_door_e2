@@ -18,15 +18,10 @@ void UAPBridge_esp::loop() {
 void UAPBridge_esp::loop_fast() {
   this->receive();
 
-  if (millis() - this->last_call < CYCLE_TIME) {
-    // avoid unnecessary frequent calls 
-    return;
-  }
-  this->last_call = millis();
-  if(this->send_time!=0 && (millis() >= this->send_time)) {
-    ESP_LOGVV(TAG, "loop: transmitting");
+  if (this->tx_pending && (micros() - this->rx_time_us >= RESPONSE_DELAY_US)) {
     this->transmit();
-    this->send_time = 0;
+    this->tx_pending = false;
+    this->high_freq.stop();
   }
 }
 /**
@@ -139,7 +134,7 @@ void UAPBridge_esp::receive() {
         this->tx_data[3] = UAP1_ADDR;
         this->tx_data[4] = calc_crc8(this->tx_data, 4);
         this->tx_length = 5;
-        this->send_time = millis();
+        this->schedule_response();
       }
     }
     // Broadcast status E3 (5 byte)
@@ -179,7 +174,7 @@ void UAPBridge_esp::receive() {
         this->next_action = hoermann_action_none;
         this->tx_data[5] = calc_crc8(this->tx_data, 5);
         this->tx_length = 6;
-        this->send_time = millis();
+        this->schedule_response();
       }
     }
     // Update valid_broadcast if a non-default message is received
@@ -196,26 +191,24 @@ void UAPBridge_esp::receive() {
   }
 }
 
+// The drive ignores an answer sent sooner than about 3 ms after its request (see pic16/hoermann.c).
+// The loop runs continuously until then so the answer leaves on time.
+void UAPBridge_esp::schedule_response() {
+  this->rx_time_us = micros();
+  this->tx_pending = true;
+  this->high_freq.start();
+}
+
+// Sync break by holding TX low, then the frame; no UART reconfiguration, which reinstalls the driver on ESP-IDF.
 void UAPBridge_esp::transmit() {
-  ESP_LOGVV(TAG, "Transmit: %s", print_data(this->tx_data, 0, this->tx_length));
+  uint32_t start_us = micros();
   if (this->rts_pin_ != nullptr) {
     this->rts_pin_->digital_write(true);// LOW(false) = listen, HIGH(true) = transmit
   }
-  // Generate Sync break
-  this->parent_->set_baud_rate(9600);
-  this->parent_->set_data_bits(7);
-  this->parent_->set_parity(esphome::uart::UARTParityOptions::UART_CONFIG_PARITY_NONE);
-  this->parent_->set_stop_bits(1);
-  this->parent_->load_settings(false);
-  this->write_byte(0x00);
-  this->flush();
-
-  // Transmit
-  this->parent_->set_baud_rate(19200);
-  this->parent_->set_data_bits(8);
-  this->parent_->set_parity(esphome::uart::UARTParityOptions::UART_CONFIG_PARITY_NONE);
-  this->parent_->set_stop_bits(1);
-  this->parent_->load_settings(false);
+  this->parent_->set_tx_break(true);
+  delayMicroseconds(SYNC_BREAK_US);
+  this->parent_->set_tx_break(false);
+  delayMicroseconds(SYNC_MARK_US);
   this->write_array(this->tx_data, this->tx_length);
   this->flush();
 
@@ -223,7 +216,9 @@ void UAPBridge_esp::transmit() {
     this->rts_pin_->digital_write(false);// LOW(false) = listen, HIGH(true) = transmit
   }
 
-  ESP_LOGVV(TAG, "TX duration: %dms", millis() - this->send_time);
+  ESP_LOGVV(TAG, "Transmit: %s", print_data(this->tx_data, 0, this->tx_length));
+  ESP_LOGVV(TAG, "TX start %uus after request, duration %uus", (unsigned) (start_us - this->rx_time_us),
+            (unsigned) (micros() - start_us));
 }
 /**
  * Helper to set next Command and *not* skip Current Command before end was sent

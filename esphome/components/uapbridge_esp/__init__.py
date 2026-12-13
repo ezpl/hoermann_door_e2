@@ -30,3 +30,4 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await to_code_base(var, config)
     await uart.register_uart_device(var, config)
+    uart.request_tx_break()

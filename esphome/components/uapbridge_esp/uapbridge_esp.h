@@ -6,8 +6,10 @@
 #include "esphome/core/log.h"
 #include "esphome/components/uapbridge/uapbridge.h"
 
-#define CYCLE_TIME                1   // ms
 #define CYCLE_TIME_SLOW         100   // ms
+#define RESPONSE_DELAY_US      3000
+#define SYNC_BREAK_US           700   // 13.4 bit times at 19200 baud
+#define SYNC_MARK_US             60   // one bit time of idle before the frame
 
 #define BROADCAST_ADDR            0x00
 #define UAP1_ADDR                 0x28
@@ -64,13 +66,13 @@ class UAPBridge_esp : public esphome::uapbridge::UAPBridge {
     void loop_slow();
     void receive();
     void transmit();
+    void schedule_response();
     void set_command(bool cond, const hoermann_action_t command);
     uint8_t calc_crc8(uint8_t *p_data, uint8_t length);
     void handle_state_change(hoermann_state_t new_state);
     char* print_data(uint8_t *p_data, uint8_t from, uint8_t to);
     void update_boolean_state(const char * name, bool &current_state, bool new_state);
     // internal function variables
-    uint32_t last_call       = 0;
     uint32_t last_call_slow   = 0;
     uint16_t broadcast_status = 0;
     uint16_t last_logged_broadcast_status = 0xFFFF;  // sentinel: forces first loop_slow log
@@ -80,7 +82,9 @@ class UAPBridge_esp : public esphome::uapbridge::UAPBridge {
     uint8_t    tx_data[6]       = {0, 0, 0, 0, 0, 0};
     uint8_t    tx_length        = 0;
     uint8_t    byte_cnt         = 0;
-    uint32_t   send_time        = 0;
+    uint32_t   rx_time_us       = 0;
+    bool       tx_pending       = false;
+    HighFrequencyLoopRequester high_freq;
     const uint8_t crc_table[256] = {
       0x00, 0x07, 0x0E, 0x09, 0x1C, 0x1B, 0x12, 0x15, 0x38, 0x3F, 0x36, 0x31, 0x24, 0x23, 0x2A, 0x2D,
       0x70, 0x77, 0x7E, 0x79, 0x6C, 0x6B, 0x62, 0x65, 0x48, 0x4F, 0x46, 0x41, 0x54, 0x53, 0x5A, 0x5D,
